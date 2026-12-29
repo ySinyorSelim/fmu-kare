@@ -803,6 +803,58 @@ def glyph_icon(name, color="#FFFFFF", size=20):
         line((11, 3.5), (16.5, 3.5), (16.5, 9))
         line((16.5, 3.5), (9.5, 10.5))
         line((14, 12), (14, 16.5), (3.5, 16.5), (3.5, 6), (8, 6))
+    elif name == "select":      # kesikli cerceve + imlec
+        pen = QPen(ink, 1.7, Qt.CustomDashLine, Qt.RoundCap, Qt.RoundJoin)
+        pen.setDashPattern([2.2, 2.4])
+        p.setPen(pen)
+        p.drawRoundedRect(QRectF(2.5, 3, 12.5, 11), 2, 2)
+        p.setPen(Qt.NoPen)
+        p.setBrush(ink)
+        p.drawPolygon(QPolygonF([QPointF(x, y) for x, y in
+                                 ((10.5, 9.5), (17.8, 12.4), (14.6, 13.6), (13.4, 16.8))]))
+    elif name == "last":        # cerceve + geri donen ok
+        p.drawRoundedRect(QRectF(2.5, 6.5, 11, 9.5), 2, 2)
+        path = QPainterPath()
+        path.moveTo(10.5, 4)
+        path.cubicTo(15, 2.6, 18, 6, 16.6, 10.2)
+        p.drawPath(path)
+        line((8.4, 4.6), (10.9, 2.2))
+        line((8.4, 4.6), (11.2, 6.2))
+    elif name == "full":        # ekran
+        p.drawRoundedRect(QRectF(2.5, 3.5, 15, 10), 2, 2)
+        line((10, 13.5), (10, 16.5))
+        line((6.5, 16.5), (13.5, 16.5))
+    elif name == "camera":
+        p.drawRoundedRect(QRectF(2.5, 6, 15, 10), 2.5, 2.5)
+        line((7, 6), (8.2, 3.8), (11.8, 3.8), (13, 6))
+        p.drawEllipse(QPointF(10, 11), 2.7, 2.7)
+    elif name == "record":
+        p.drawEllipse(QPointF(10, 10), 7, 7)
+        p.setBrush(ink)
+        p.drawEllipse(QPointF(10, 10), 2.8, 2.8)
+    elif name == "region":
+        for (x0, y0), (x1, y1), (x2, y2) in (((3, 7), (3, 3), (7, 3)), ((13, 3), (17, 3), (17, 7)),
+                                             ((17, 13), (17, 17), (13, 17)),
+                                             ((7, 17), (3, 17), (3, 13))):
+            line((x0, y0), (x1, y1), (x2, y2))
+    elif name == "sliders":
+        for y, knob in ((5.5, 12.5), (10, 6.5), (14.5, 11)):
+            line((3, y), (17, y))
+            p.setBrush(ink)
+            p.drawEllipse(QPointF(knob, y), 1.9, 1.9)
+            p.setBrush(Qt.NoBrush)
+    elif name == "keyboard":
+        p.drawRoundedRect(QRectF(2, 5, 16, 10.5), 2.2, 2.2)
+        for x in (5.4, 8.5, 11.6, 14.7):
+            p.drawPoint(QPointF(x, 8.6))
+        line((6.2, 12.2), (13.8, 12.2))
+    elif name == "gear":
+        p.drawEllipse(QPointF(10, 10), 2.6, 2.6)
+        p.drawEllipse(QPointF(10, 10), 5.6, 5.6)
+        for k in range(8):
+            a = math.pi / 4 * k
+            line((10 + 5.6 * math.cos(a), 10 + 5.6 * math.sin(a)),
+                 (10 + 7.8 * math.cos(a), 10 + 7.8 * math.sin(a)))
     elif name == "folder":
         p.drawPolygon(QPolygonF([QPointF(x, y) for x, y in
                                  ((2.5, 5), (8, 5), (9.8, 7.3), (17.5, 7.3), (17.5, 15.5),
@@ -3194,15 +3246,86 @@ def label(text, name=None, wrap=False):
     return lb
 
 
-def card(title=None):
+def card(title=None, icon=None):
     frame = QFrame()
     frame.setObjectName("card")
     lay = QVBoxLayout(frame)
     lay.setContentsMargins(18, 16, 18, 16)
     lay.setSpacing(12)
     if title:
-        lay.addWidget(label(title, "h2"))
+        head = QHBoxLayout()
+        head.setSpacing(8)
+        if icon:
+            mark = QLabel()
+            mark.setPixmap(glyph_icon(icon, BLUE).pixmap(20, 20))
+            head.addWidget(mark)
+        head.addWidget(label(title, "h2"))
+        head.addStretch()
+        lay.addLayout(head)
     return frame, lay
+
+
+def two_state_icon(name, off="#4B5563", on=BLUE):
+    """Secili degilken gri, seciliyken mavi cizilen simge."""
+    icon = QIcon()
+    icon.addPixmap(glyph_icon(name, off).pixmap(20, 20), QIcon.Normal, QIcon.Off)
+    icon.addPixmap(glyph_icon(name, on).pixmap(20, 20), QIcon.Normal, QIcon.On)
+    return icon
+
+
+class ActionButton(QPushButton):
+    """Ana ekrandaki is dugmesi: solda simge, yaninda ad ve altinda kisayol tusu."""
+
+    def __init__(self, icon, primary=False):
+        super().__init__()
+        self.icon_name = icon
+        self.primary = primary
+        if primary:
+            self.setObjectName("primary")
+        self.setMinimumHeight(64)
+        self.setCursor(Qt.PointingHandCursor)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(14, 8, 12, 8)
+        row.setSpacing(12)
+        self.mark = QLabel()
+        self.title = QLabel()
+        self.key = QLabel()
+        col = QVBoxLayout()
+        col.setSpacing(3)
+        col.addStretch()
+        col.addWidget(self.title)
+        col.addWidget(self.key, 0, Qt.AlignLeft)
+        col.addStretch()
+        row.addWidget(self.mark)
+        row.addLayout(col, 1)
+        for w in (self.mark, self.title, self.key):   # tiklama dugmeye gitsin
+            w.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self._restyle()
+
+    def set_texts(self, title, key):
+        self.title.setText(title)
+        self.key.setText(key or "Kısayol yok")
+        self.setAccessibleName("%s, %s" % (title, key) if key else title)
+        self.setToolTip(title + ("  (%s)" % key if key else ""))
+
+    def text(self):
+        return "%s\n%s" % (self.title.text(), self.key.text())
+
+    def _restyle(self):
+        on = self.isEnabled()
+        ink = "#FFFFFF" if self.primary else ("#111827" if on else "#9AA3B2")
+        self.mark.setPixmap(glyph_icon(self.icon_name, ink, 26).pixmap(26, 26))
+        self.title.setStyleSheet("background:transparent;font-weight:600;font-size:13px;"
+                                 "color:%s;" % ink)
+        chip = ("rgba(255,255,255,0.20)", "#FFFFFF") if self.primary else \
+            ("#EEF2F8", "#4B5563" if on else "#9AA3B2")
+        self.key.setStyleSheet("background:%s;color:%s;border-radius:5px;padding:1px 7px;"
+                               "font-size:11px;font-weight:600;" % chip)
+
+    def changeEvent(self, e):
+        super().changeEvent(e)
+        if e.type() == e.Type.EnabledChange:
+            self._restyle()
 
 
 def setting_row(layout, title, widget, hint=None):
@@ -3276,9 +3399,11 @@ class MainWindow(QWidget):
         h.addWidget(label(APP_NAME, "brand"))
         h.addStretch()
         self.tabs = QButtonGroup(self)
-        for i, text in enumerate(("Yakala", "Ayarlar")):
+        for i, (text, icon) in enumerate((("Yakala", "camera"), ("Ayarlar", "gear"))):
             b = QPushButton(text)
             b.setObjectName("tab")
+            b.setIcon(two_state_icon(icon))
+            b.setIconSize(QSize(18, 18))
             b.setCheckable(True)
             self.tabs.addButton(b, i)
             h.addWidget(b)
@@ -3327,10 +3452,7 @@ class MainWindow(QWidget):
             for hid, entry in HOTKEYS.items():
                 if entry[3] != kind:
                     continue
-                b = QPushButton()
-                b.setMinimumHeight(54)
-                if entry[4] == "select":
-                    b.setObjectName("primary")
+                b = ActionButton(entry[4], primary=entry[4] == "select")
                 b.clicked.connect(lambda _=False, n=hid: self.trigger(n))
                 self.action_btns[hid] = b
                 row.addWidget(b)
@@ -3350,8 +3472,10 @@ class MainWindow(QWidget):
         self.lb_status = label("Hazır.", "muted", wrap=True)
         foot.addWidget(self.lb_status, 1)
         b_last = QPushButton("Son dosya")
+        b_last.setIcon(glyph_icon("open", "#111827"))
         b_last.clicked.connect(self.open_last)
         b_open = QPushButton("Klasörü aç")
+        b_open.setIcon(glyph_icon("folder", "#111827"))
         b_open.clicked.connect(self.open_dir)
         self.btn_open_dir = b_open
         foot.addWidget(b_last)
@@ -3368,7 +3492,7 @@ class MainWindow(QWidget):
         c = self.cfg
 
         # Goruntu
-        frame, box = card("Ekran görüntüsü")
+        frame, box = card("Ekran görüntüsü", "camera")
         pills = QHBoxLayout()
         self.format_group = QButtonGroup(self)
         self.format_keys = available_image_formats()
@@ -3403,7 +3527,7 @@ class MainWindow(QWidget):
         lay.addWidget(frame)
 
         # Alan
-        frame, box = card("Seçili alan")
+        frame, box = card("Seçili alan", "region")
         self.sw_remember = Switch("Seçtiğim alanı hatırla")
         self.lb_region = label("", "muted", wrap=True)
         setting_row(box, "Seçtiğim alanı hatırla", self.sw_remember,
@@ -3417,7 +3541,7 @@ class MainWindow(QWidget):
         lay.addWidget(frame)
 
         # Kayit
-        frame, box = card("Ekran kaydı")
+        frame, box = card("Ekran kaydı", "record")
         self.cb_video = combo(VIDEO_FORMATS, c["video_format"])
         setting_row(box, "Biçim", self.cb_video)
         self.cb_size = combo(GIF_SIZES, c["gif_size"])
@@ -3454,7 +3578,7 @@ class MainWindow(QWidget):
         lay.addWidget(frame)
 
         # Genel
-        frame, box = card("Genel")
+        frame, box = card("Genel", "sliders")
         self.lb_dir2 = label("", "muted", wrap=True)
         b_dir = QPushButton("Değiştir")
         b_dir.clicked.connect(self.choose_dir)
@@ -3480,7 +3604,7 @@ class MainWindow(QWidget):
         lay.addWidget(frame)
 
         # Kisayollar
-        frame, box = card("Kısayollar")
+        frame, box = card("Kısayollar", "keyboard")
         box.addWidget(label("Değiştirmek için kısayola tıkla, sonra yeni tuşa ya da tuşlara "
                             "bas. Backspace kaldırır, Esc vazgeçer. Tek tuş da atanabilir; "
                             "o tuş artık diğer programlarda kendi işini yapmaz.",
@@ -3652,13 +3776,15 @@ class MainWindow(QWidget):
         fps = min(c["gif_fps"], GIF_MAX_FPS) if c["video_format"] == "gif" else c["gif_fps"]
         self.mode_subs["shot"].setText("Tek kare, " + IMAGE_FORMATS[c["image_format"]][0])
         self.mode_subs["gif"].setText("%s · %d kare/sn" % (c["video_format"].upper(), fps))
-        names = {"select": "Alan seç", "full": "Tam ekran",
-                 "last": "Son alan · %d × %d" % (region.width(), region.height())
-                 if region else "Son alan"}
+        names = {"select": "Alan seç", "full": "Tam ekran", "last": "Son alan"}
         for hid, b in self.action_btns.items():
             key = self.cfg["hotkeys"].get(str(hid))
-            text = names[HOTKEYS[hid][4]]
-            b.setText("%s\n%s" % (text, hotkey_label(key)) if key else text)
+            target = HOTKEYS[hid][4]
+            b.set_texts(names[target], hotkey_label(key) if key else "")
+            if target == "last":      # kayitli alanin boyutu ipucunda
+                b.setToolTip(b.toolTip() + ("\nKayıtlı alan: %d × %d piksel"
+                                            % (region.width(), region.height()) if region
+                                            else "\nKayıtlı alan yok; önce alan seçtirir."))
         self.btn_open_dir.setToolTip(c["save_dir"])
         self.lb_dir2.setText(c["save_dir"])
         if region:

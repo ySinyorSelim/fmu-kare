@@ -1,0 +1,35 @@
+ÜÇÜNCÜ TARAF BİLEŞENLER VE TELİF BİLDİRİMLERİ
+============================================
+
+FMU | Kare'nin kendi kodu yukarıdaki MIT lisansıyla sunulur. Kurulum
+paketi ayrıca aşağıdaki bileşenleri içerir. Bunların telif hakları kendi
+sahiplerine aittir ve her biri kendi lisansıyla dağıtılır. Lisans
+metinleri kurulum klasöründeki "lisanslar" klasöründedir.
+
+1) Qt ve PySide6 (Qt for Python)
+   Telif: The Qt Company Ltd. ve katkıda bulunanlar
+   Lisans: GNU LGPL v3 (isteğe bağlı GPL)
+   Kaynak kod: https://code.qt.io/cgit/pyside/pyside-setup.git/
+               https://download.qt.io/official_releases/
+   Qt kitaplıkları kurulum klasöründe ayrı dosyalar (DLL) olarak durur;
+   kendi derlediğiniz sürümlerle değiştirebilirsiniz.
+
+2) FFmpeg (ffmpeg.exe, ayrı bir program olarak çalıştırılır)
+   Telif: FFmpeg geliştiricileri
+   Lisans: GNU GPL (derleme libx264 içerir). Kesin sürüm ve derleme
+   seçenekleri: lisanslar\ffmpeg-lisans-ve-surum.txt
+   Kaynak kod: https://ffmpeg.org/download.html
+   İkili dosya imageio-ffmpeg paketinden gelir:
+   https://github.com/imageio/imageio-ffmpeg
+
+3) imageio-ffmpeg — Telif: imageio katkıcıları — BSD 2-Clause
+4) mss — Telif: Mickaël Schoentgen — MIT
+5) NumPy — Telif: NumPy Developers — BSD 3-Clause
+6) Python — Telif: Python Software Foundation — PSF License
+7) PyInstaller önyükleyicisi — Telif: PyInstaller Development Team —
+   GPL v2+ (paketlenen programların dağıtımına izin veren özel istisnayla)
+
+GPL ve LGPL tam metinleri: https://www.gnu.org/licenses/
+Bu programın kaynak kodu: https://github.com/ySinyorSelim/fmu-kare
+
+Bu yazılım hiçbir garanti verilmeden "olduğu gibi" sunulur.

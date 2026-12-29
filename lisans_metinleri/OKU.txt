@@ -1,0 +1,6 @@
+Bu klasordeki GPL-3.0.txt ve LGPL-3.0.txt, kurulum paketine giren FFmpeg ve
+PySide6 (Qt) icin lisans metinleridir. kurulum_yap.bat bunlari kurulum
+paketinin "lisanslar" klasorune kopyalar.
+
+Kaynak: https://github.com/spdx/license-list-data (text/GPL-3.0-only.txt,
+text/LGPL-3.0-only.txt)

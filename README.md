@@ -10,8 +10,8 @@ Aynı seçimden GIF, MP4 ya da WEBP kaydına da geçebilirsin.
 
 ## İndir
 
-[Releases](../../releases/latest) sayfasından `FMU-Kare-Kurulum-1.1.0.exe`
-dosyasını indirip çalıştır. Windows 10 ya da 11 (64 bit) gerekir. Kurulum
+**[FMU-Kare-Kurulum-1.1.0.exe dosyasını indir](../../raw/main/indir/FMU-Kare-Kurulum-1.1.0.exe)** (59 MB) ve
+çalıştır. Windows 10 ya da 11 (64 bit) gerekir. Kurulum
 yönetici izni istemez, yalnızca senin kullanıcı hesabına kurar.
 
 Kurulum dosyası imzasız olduğu için Windows ilk çalıştırmada "Windows
@@ -122,8 +122,8 @@ The interface is in Turkish.
 
 ## Download
 
-Get `FMU-Kare-Kurulum-1.1.0.exe` from the [Releases](../../releases/latest)
-page and run it. Requires Windows 10 or 11 (64-bit). The installer does not
+**[Download FMU-Kare-Kurulum-1.1.0.exe](../../raw/main/indir/FMU-Kare-Kurulum-1.1.0.exe)** (59 MB) and run
+it. Requires Windows 10 or 11 (64-bit). The installer does not
 need administrator rights; it installs for the current user only.
 
 The installer is not code-signed, so Windows may show a "Windows protected

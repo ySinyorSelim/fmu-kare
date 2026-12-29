@@ -50,6 +50,8 @@ kart çıkar.
 - Seçilen alanı hatırlama
 - 3, 5 ya da 10 saniye gecikmeli çekim
 - Ekran kaydı: GIF (en fazla 50 kare/sn), MP4, WEBP animasyon
+- GIF için hazır boyutlar (Küçük, Dengeli, Yüksek, En yüksek); önizlemede tahmini
+  dosya boyutu görünür
 - GIF'te akıllı sıkıştırma: kaynakla fark görülmeyecek kadar azsa küçük dosyayı
   yazar, değilse tam kaliteyle kaydeder
 - Kayıtta duraklatma, isteğe bağlı fare imleci ve tıklama vurgusu
@@ -155,6 +157,8 @@ the screen opens it, shows its folder or copies it.
 - Remembers the selected area
 - Delayed capture: 3, 5 or 10 seconds
 - Screen recording: GIF (up to 50 fps), MP4, animated WEBP
+- GIF size presets (Small, Balanced, High, Maximum) with an estimated file size
+  shown in the preview
 - Smart GIF compression: writes the smaller file when the difference from the
   source is too small to see, otherwise keeps full quality
 - Pause while recording; optional mouse cursor and click highlight

@@ -76,6 +76,36 @@ def gif_profile(quality):
     return 32, "none", False, "32 renk (en küçük dosya)"
 
 
+# GIF dosya boyutu genislik x kare hizi ile buyur; hazir secenekler ikisini sinirlar.
+GIF_PRESETS = [("Küçük · 640 px, 15 kare/sn", "small"),
+               ("Dengeli · 960 px, 20 kare/sn", "balanced"),
+               ("Yüksek · 1280 px, 30 kare/sn", "high"),
+               ("En yüksek · ayarlardaki değerler (çok büyük dosya)", "max")]
+# ad: (en fazla genislik, en fazla kare/sn, kalite yuzdesi); 0 ve None = sinir yok
+GIF_PRESET_LIMITS = {"small": (640, 15, 60), "balanced": (960, 20, 80),
+                     "high": (1280, 30, 85), "max": (0, 0, None)}
+
+
+def gif_settings(cfg, preset):
+    """Secilen hazir boyuta gore GIF icin (genislik siniri, kare/sn, kalite)."""
+    width = int(cfg["gif_size"])
+    fps = min(int(cfg["gif_fps"]), GIF_MAX_FPS)
+    quality = int(cfg["gif_quality"])
+    cap_width, cap_fps, fixed_quality = GIF_PRESET_LIMITS[preset]
+    if cap_width:
+        width = min(width, cap_width) if width else cap_width
+    if cap_fps:
+        fps = min(fps, cap_fps)
+    if fixed_quality is not None:
+        quality = fixed_quality
+    return width, fps, quality
+
+
+def size_text(size):
+    kb = size / 1024
+    return "%.1f MB" % (kb / 1024) if kb >= 1024 else "%d KB" % max(1, round(kb))
+
+
 DELAYS = [("Yok", 0), ("3 saniye", 3), ("5 saniye", 5), ("10 saniye", 10)]
 
 # Windows RegisterHotKey degistirici bitleri
@@ -138,6 +168,7 @@ DEFAULTS = {
     "delay": 0,
     "video_format": "gif",
     "gif_size": 0,
+    "gif_preset": "balanced",
     "gif_fps": 15,
     "gif_quality": 85,   # yuzde; gif_profile() ayarlara cevirir
     "gif_cursor": False,
@@ -220,6 +251,7 @@ def sanitize_config(raw):
     for key, allowed in (("image_format", list(IMAGE_FORMATS)),
                          ("video_format", [v for _, v in VIDEO_FORMATS]),
                          ("gif_size", [v for _, v in GIF_SIZES]),
+                         ("gif_preset", [v for _, v in GIF_PRESETS]),
                          ("delay", [v for _, v in DELAYS])):
         if raw.get(key) in allowed:
             cfg[key] = raw[key]
@@ -513,8 +545,197 @@ def cursor_pos():
 
 
 # --------------------------------------------------------------- kayit
+class Encoder:
+    """Ham kaydi istenen bicime (GIF, MP4, WEBP) cevirir. Arayuzden bagimsizdir;
+    ilerlemeyi report(asama, yuzde) ile bildirir."""
+    NEAR_LOSSLESS_DB = 44.0   # bu PSNR ustunde tek palet gozle ayirt edilemez
+    SAMPLE_FRAMES = 12        # akilli sikistirma kararinin verildigi ornek kare sayisi
+
+    def __init__(self, fmt, fps, max_width, quality, compress, out_path, report=None):
+        self.fmt = fmt
+        self.fps = fps
+        self.max_width = max_width
+        self.quality = quality
+        self.compress = compress
+        self.out_path = out_path
+        self.report = report or (lambda stage, percent: None)
+        self.compressed = False   # kucuk dosya veren tek paletli yol secildi mi
+
+    def _run_ffmpeg(self, args, label=None, span=0.0):
+        """ffmpeg calistirir. label ve span (sn) verilirse ilerleme yuzdesi bildirir.
+        Doner: (cikis kodu, hata metni)."""
+        cmd = [ffmpeg_exe(), "-y", "-loglevel", "error"]
+        if not (label and span > 0):
+            res = subprocess.run(cmd + args, stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                                 creationflags=NO_WINDOW)
+            return res.returncode, res.stderr.decode("utf-8", "ignore")
+        # hata cikisi dosyaya gider; boylece ilerleme okunurken boru dolup tikanmaz
+        with tempfile.TemporaryFile() as errors:
+            proc = subprocess.Popen(cmd + ["-nostats", "-progress", "pipe:1"] + args,
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                    stderr=errors, creationflags=NO_WINDOW)
+            last = -1
+            for raw in proc.stdout:
+                line = raw.decode("ascii", "ignore").strip()
+                if line.startswith("out_time_us=") or line.startswith("out_time_ms="):
+                    try:
+                        done = int(line.split("=", 1)[1]) / 1e6
+                    except ValueError:
+                        continue
+                    pct = max(0, min(99, int(done * 100 / span)))
+                    if pct != last:
+                        last = pct
+                        self.report(label, pct)
+            code = proc.wait()
+            errors.seek(0)
+            return code, errors.read().decode("utf-8", "ignore")
+
+    def _chain(self, fps=None):
+        """Kare hizi ve olcekleme suzgecleri."""
+        chain = "fps=%s" % (fps if fps is not None else self.fps)
+        if self.max_width:
+            chain += ",scale='min(%d,iw)':-1:flags=lanczos" % self.max_width
+        return chain
+
+    def _gif_psnr(self, gif, tmp, cut, rate):
+        """GIF ile kaynagin benzerligi (dB), ayni ornekleme hiziyla. Olculemezse 0."""
+        graph = "[0:v]fps=%s[a];[1:v]%s[b];[a][b]psnr" % (rate, self._chain(rate))
+        res = subprocess.run([ffmpeg_exe(), "-loglevel", "info", "-i", gif]
+                             + cut + ["-i", tmp, "-lavfi", graph, "-f", "null", "-"],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.PIPE, creationflags=NO_WINDOW)
+        text = res.stderr.decode("utf-8", "ignore")
+        mark = text.rfind("average:")
+        if res.returncode != 0 or mark < 0:
+            return 0.0
+        value = text[mark + 8:].split()[0]
+        try:
+            return float("inf") if value.startswith("inf") else float(value)
+        except ValueError:
+            return 0.0
+
+    def _single_palette_is_enough(self, tmp, cut, span, colors, work):
+        """Kayda yayilmis birkac ornek kareyi tek paletle yazip kaynakla karsilastirir.
+        Tum kaydi iki kez kodlamamak icin karar bu kucuk ornekle verilir."""
+        rate = "%.4f" % min(2.0, self.SAMPLE_FRAMES / max(span, 0.5))
+        sample = os.path.join(work, "ornek.gif")
+        vf = ("%s,split[a][b];[a]palettegen=max_colors=%d:stats_mode=full[p];"
+              "[b][p]paletteuse=dither=none" % (self._chain(rate), colors))
+        code, _ = self._run_ffmpeg(cut + ["-i", tmp, "-vf", vf, sample])
+        return code == 0 and self._gif_psnr(sample, tmp, cut, rate) >= self.NEAR_LOSSLESS_DB
+
+    def _gif_in_parts(self, tmp, first, span, extra_inputs, graph, work):
+        """GIF'i zaman dilimlerine bolup ayni anda kodlar, sonra yeniden kodlamadan
+        birlestirir. GIF suzgecleri tek cekirdek kullandigi icin sure cekirdek
+        sayisina yakin oranda kisalir. Kisa kayitlar tek parcada yazilir."""
+        frames = int(round(span * self.fps))
+        parts = max(1, min(os.cpu_count() or 2, 8, frames // 40))
+        label = "GIF yazılıyor"
+        if parts == 1:
+            return self._run_ffmpeg(
+                ["-ss", "%.3f" % first, "-to", "%.3f" % (first + span), "-i", tmp]
+                + extra_inputs + ["-lavfi", graph, "-loop", "0", self.out_path], label, span)
+        # dilim sinirlari kare araligina denk gelir; kare atlanmaz, yinelenmez
+        edges = [first + round(frames * k / parts) / self.fps for k in range(parts)]
+        edges.append(first + span)
+        jobs = []
+        self.report(label, 0)
+        for k in range(parts):
+            piece = os.path.join(work, "parca%02d.gif" % k)
+            errors = tempfile.TemporaryFile()
+            proc = subprocess.Popen(
+                [ffmpeg_exe(), "-y", "-loglevel", "error", "-ss", "%.4f" % edges[k],
+                 "-to", "%.4f" % edges[k + 1], "-i", tmp] + extra_inputs
+                + ["-lavfi", graph, piece],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=errors,
+                creationflags=NO_WINDOW)
+            jobs.append((proc, errors, piece))
+        failed = None
+        for done, (proc, errors, _) in enumerate(jobs, 1):
+            code = proc.wait()
+            errors.seek(0)
+            text = errors.read().decode("utf-8", "ignore")
+            errors.close()
+            if code != 0 and failed is None:
+                failed = (code, text)
+                for other, _, _ in jobs:
+                    if other.poll() is None:
+                        other.kill()
+            self.report(label, min(99, done * 100 // parts))
+        if failed:
+            return failed
+        listing = os.path.join(work, "liste.txt")
+        with open(listing, "w", encoding="utf-8") as f:
+            for _, _, piece in jobs:
+                f.write("file '%s'\n" % piece.replace("\\", "/").replace("'", "'\\''"))
+        return self._run_ffmpeg(["-f", "concat", "-safe", "0", "-i", listing, "-c", "copy",
+                                 "-loop", "0", self.out_path])
+
+    def _gif_single_palette(self, tmp, cut, first, span, colors, dither, work):
+        """Iki gecis: once palet (seyrek orneklenmis karelerden), sonra kodlama.
+        Tek geciste 'split' butun kareleri bellekte tutar; uzun kayitta cok yavaslar."""
+        palette = os.path.join(work, "palet.png")
+        rate = min(self.fps, 5)
+        code, err = self._run_ffmpeg(
+            cut + ["-i", tmp, "-vf", "%s,palettegen=max_colors=%d:stats_mode=full"
+                   % (self._chain(rate), colors), "-update", "1", palette],
+            "Renk paleti çıkarılıyor", span)
+        if code != 0:
+            return code, err
+        graph = "[0:v]%s[x];[x][1:v]paletteuse=dither=%s:diff_mode=rectangle" \
+            % (self._chain(), dither)
+        return self._gif_in_parts(tmp, first, span, ["-i", palette], graph, work)
+
+    def run(self, tmp, start, end, duration):
+        """tmp'deki ham kaydi (istenirse start-end araligini) out_path'e yazar."""
+        cut = []
+        first, span = 0.0, duration
+        if start is not None and end is not None:
+            cut = ["-ss", "%.3f" % start, "-to", "%.3f" % end]
+            first, span = start, end - start
+        if self.fmt == "mp4":
+            # H.264 cift sayili boyut ister
+            if self.max_width:
+                vf = "fps=%d,scale='min(%d,iw)':-2:flags=lanczos" % (self.fps, self.max_width)
+            else:
+                vf = "fps=%d,scale=trunc(iw/2)*2:trunc(ih/2)*2" % self.fps
+            code, err = self._run_ffmpeg(
+                cut + ["-i", tmp, "-vf", vf, "-c:v", "libx264", "-preset", "medium",
+                       "-crf", "18", "-pix_fmt", "yuv420p", "-movflags", "+faststart",
+                       self.out_path], "Video yazılıyor", span)
+        elif self.fmt == "webp":
+            # Animasyonlu WebP: tam renk; kalite %100 ise kayipsiz
+            code, err = self._run_ffmpeg(
+                cut + ["-i", tmp, "-vf", self._chain(), "-c:v", "libwebp_anim",
+                       "-lossless", "1" if self.quality >= 100 else "0",
+                       "-q:v", str(max(40, min(self.quality, 95))),
+                       "-compression_level", "4", "-loop", "0", "-an", self.out_path],
+                "WEBP yazılıyor", span)
+        else:
+            colors, dither, per_frame, _ = gif_profile(self.quality)
+            with tempfile.TemporaryDirectory(prefix="ekranyakala_") as work:
+                if per_frame and self.compress:
+                    self.report("Kayıt inceleniyor", 0)
+                    self.compressed = self._single_palette_is_enough(tmp, cut, span,
+                                                                     colors, work)
+                if per_frame and not self.compressed:
+                    # her kareye kendi paleti: en dogru renk, buyuk dosya
+                    graph = ("%s,split[a][b];[a]palettegen=max_colors=%d:stats_mode=single[p];"
+                             "[b][p]paletteuse=new=1:dither=%s" % (self._chain(), colors, dither))
+                    code, err = self._gif_in_parts(tmp, first, span, [], graph, work)
+                else:
+                    code, err = self._gif_single_palette(
+                        tmp, cut, first, span, colors,
+                        "none" if self.compressed else dither, work)
+        if code != 0 or not os.path.exists(self.out_path):
+            raise RuntimeError("Kayıt dosyası oluşturulamadı:\n" + err[-600:])
+
+
+
 class Recorder(QObject):
     """Once ham kaydi alir (recorded), sonra istenen araligi dosyaya cevirir."""
+    progress = Signal(str, int)    # asama adi, yuzde
     recorded = Signal(float)  # sure (sn)
     finished = Signal(str)    # dosya yolu
     failed = Signal(str)
@@ -535,6 +756,7 @@ class Recorder(QObject):
         self.cursor_scale = max(1, cursor_scale)
         self.max_seconds = max_seconds
         self.compress = compress
+        self.out_fps = None       # dosyaya yazilacak kare hizi; None = kayit hizi
         self.show_clicks = show_clicks
         self.compressed = False   # kucuk dosya veren yol secildi mi
         # imlec gorselleri arayuz is parcaciginda bir kez cizilir
@@ -675,89 +897,11 @@ class Recorder(QObject):
         self.real_fps = grabbed / elapsed if elapsed > 0 else 0.0
         self.duration = written / self.fps
 
-    NEAR_LOSSLESS_DB = 44.0   # bu PSNR ustunde tek palet gozle ayirt edilemez
-
-    def _run_ffmpeg(self, args):
-        return subprocess.run([ffmpeg_exe(), "-y", "-loglevel", "error"] + args,
-                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                              stderr=subprocess.PIPE, creationflags=NO_WINDOW)
-
-    def _gif_filter(self, colors, dither, per_frame):
-        chain = "fps=%d" % self.fps
-        if self.max_width:
-            chain += ",scale='min(%d,iw)':-1:flags=lanczos" % self.max_width
-        if per_frame:   # her kareye kendi paleti: en dogru renk, buyuk dosya
-            return ("%s,split[a][b];[a]palettegen=max_colors=%d:stats_mode=single[p];"
-                    "[b][p]paletteuse=new=1:dither=%s" % (chain, colors, dither))
-        # tum kayda tek palet; yalnizca degisen bolge yazilir
-        return ("%s,split[a][b];[a]palettegen=max_colors=%d:stats_mode=full[p];"
-                "[b][p]paletteuse=dither=%s:diff_mode=rectangle" % (chain, colors, dither))
-
-    def _gif_psnr(self, tmp, cut):
-        """Yazilan GIF ile kaynagin benzerligi (dB); saniyede iki kare orneklenir.
-        Olculemezse 0 doner."""
-        scale = ",scale='min(%d,iw)':-1:flags=lanczos" % self.max_width \
-            if self.max_width else ""
-        graph = "[0:v]fps=2[a];[1:v]fps=2%s[b];[a][b]psnr" % scale
-        res = subprocess.run([ffmpeg_exe(), "-loglevel", "info", "-i", self.out_path]
-                             + cut + ["-i", tmp, "-lavfi", graph, "-f", "null", "-"],
-                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                             stderr=subprocess.PIPE, creationflags=NO_WINDOW)
-        text = res.stderr.decode("utf-8", "ignore")
-        mark = text.rfind("average:")
-        if res.returncode != 0 or mark < 0:
-            return 0.0
-        value = text[mark + 8:].split()[0]
-        try:
-            return float("inf") if value.startswith("inf") else float(value)
-        except ValueError:
-            return 0.0
-
     def _convert(self, tmp, start, end):
-        cut = []
-        if start is not None and end is not None:
-            cut = ["-ss", "%.3f" % start, "-to", "%.3f" % end]
-        if self.fmt == "mp4":
-            # H.264 cift sayili boyut ister
-            if self.max_width:
-                vf = "scale='min(%d,iw)':-2:flags=lanczos" % self.max_width
-            else:
-                vf = "scale=trunc(iw/2)*2:trunc(ih/2)*2"
-            res = self._run_ffmpeg(cut + ["-i", tmp, "-vf", vf, "-c:v", "libx264",
-                                          "-preset", "medium", "-crf", "18",
-                                          "-pix_fmt", "yuv420p", "-movflags",
-                                          "+faststart", self.out_path])
-        elif self.fmt == "webp":
-            # Animasyonlu WebP: tam renk; kalite %100 ise kayipsiz
-            vf = "fps=%d" % self.fps
-            if self.max_width:
-                vf += ",scale='min(%d,iw)':-1:flags=lanczos" % self.max_width
-            res = self._run_ffmpeg(cut + ["-i", tmp, "-vf", vf, "-c:v", "libwebp_anim",
-                                          "-lossless", "1" if self.quality >= 100 else "0",
-                                          "-q:v", str(max(40, min(self.quality, 95))),
-                                          "-compression_level", "4", "-loop", "0",
-                                          "-an", self.out_path])
-        else:
-            colors, dither, per_frame, _ = gif_profile(self.quality)
-
-            def encode(single_palette_dither=None):
-                vf = self._gif_filter(colors, single_palette_dither or dither,
-                                      per_frame and single_palette_dither is None)
-                return self._run_ffmpeg(cut + ["-i", tmp, "-vf", vf, "-loop", "0",
-                                               self.out_path])
-            if per_frame and self.compress:
-                # Once kucuk yol denenir: tek palet, titresimsiz. Kaynakla fark
-                # gorulemeyecek kadar azsa bu dosya kalir; degilse tam kalite yazilir.
-                res = encode("none")
-                self.compressed = (res.returncode == 0 and
-                                   self._gif_psnr(tmp, cut) >= self.NEAR_LOSSLESS_DB)
-                if not self.compressed:
-                    res = encode()
-            else:
-                res = encode()
-        if res.returncode != 0 or not os.path.exists(self.out_path):
-            raise RuntimeError("Kayıt dosyası oluşturulamadı:\n" +
-                               res.stderr.decode("utf-8", "ignore")[-600:])
+        enc = Encoder(self.fmt, self.out_fps or self.fps, self.max_width, self.quality,
+                      self.compress, self.out_path, self.progress.emit)
+        enc.run(tmp, start, end, self.duration)
+        self.compressed = enc.compressed
 
 
 # --------------------------------------------------------------- alan secici
@@ -1332,11 +1476,11 @@ class ResultCard(QWidget):
         head = QLabel(title)
         head.setStyleSheet("font-weight:bold;font-size:13px;")
         col.addWidget(head)
-        text = detail or (os.path.basename(path) if path else "")
-        if text:
-            sub = QLabel(text)
-            sub.setStyleSheet("color:#9CA3AF;font-size:11px;")
-            col.addWidget(sub)
+        self.sub = QLabel(detail or (os.path.basename(path) if path else ""))
+        self.sub.setStyleSheet("color:#9CA3AF;font-size:11px;")
+        self.sub.setMinimumWidth(190)
+        self.sub.setVisible(bool(self.sub.text()))
+        col.addWidget(self.sub)
         self.buttons = {}
         if path:
             btns = QHBoxLayout()
@@ -1375,6 +1519,10 @@ class ResultCard(QWidget):
     def closeEvent(self, e):
         self.closed.emit()
         super().closeEvent(e)
+
+    def set_detail(self, text):
+        self.sub.setText(text)
+        self.sub.show()
 
     def enterEvent(self, _):
         self.timer.stop()
@@ -2748,9 +2896,14 @@ class TrimDialog(QDialog):
     range() -> (baslangic, bitis) sn; fmt() -> secilen bicim."""
     STEP = 0.1
     PLAY_FPS = 20
+    estimated = Signal(int, int)    # istek numarasi, tahmini bayt (-1: hesaplanamadi)
 
-    def __init__(self, recorder, parent=None):
+    def __init__(self, recorder, parent=None, preset="balanced", output_for=None):
+        """output_for(bicim, hazir boyut) -> (kare/sn, genislik siniri, kalite)."""
         super().__init__(parent)
+        self.recorder = recorder
+        self.output_for = output_for
+        self.request = 0          # en son tahmin isteginin numarasi
         self.setWindowTitle("%s — Kaydı önizle" % APP_NAME)
         self.duration = recorder.duration
         self.thumbs = recorder.thumbs
@@ -2798,11 +2951,29 @@ class TrimDialog(QDialog):
         self.cb_fmt.setToolTip("GIF en fazla 256 renk tutar; oyun ve video görüntüsünde "
                                "MP4 ya da WEBP daha nettir.")
         row.addWidget(self.cb_fmt)
-        row.addSpacing(12)
+        self.cb_preset = combo(GIF_PRESETS, preset)
+        self.cb_preset.setAccessibleName("GIF boyutu")
+        self.cb_preset.setToolTip("GIF dosyası genişlik ve kare hızıyla büyür. "
+                                  "Forum için Küçük ya da Dengeli yeterlidir.")
+        row.addWidget(self.cb_preset)
+        row.addStretch()
+        root.addLayout(row)
+        row = QHBoxLayout()
         self.lb_total = QLabel()
         self.lb_total.setObjectName("muted")
-        row.addWidget(self.lb_total, 1)
+        row.addWidget(self.lb_total)
+        row.addStretch()
+        self.lb_size = QLabel()
+        self.lb_size.setStyleSheet("font-weight:600;")
+        row.addWidget(self.lb_size)
         root.addLayout(row)
+        self.estimate_timer = QTimer(self)    # secim degistikce tahmini yeniler
+        self.estimate_timer.setSingleShot(True)
+        self.estimate_timer.setInterval(350)
+        self.estimate_timer.timeout.connect(self._estimate)
+        self.estimated.connect(self._show_estimate)
+        self.cb_fmt.currentIndexChanged.connect(self._output_changed)
+        self.cb_preset.currentIndexChanged.connect(self._output_changed)
         bottom = QHBoxLayout()
         b_drop = QPushButton("Kaydı sil")
         b_drop.setAutoDefault(False)
@@ -2826,6 +2997,54 @@ class TrimDialog(QDialog):
         self.sl_start.valueChanged.connect(lambda v: self._moved(self.sl_start))
         self.sl_end.valueChanged.connect(lambda v: self._moved(self.sl_end))
         self._moved(self.sl_start)
+        self._output_changed()
+
+    def preset(self):
+        return self.cb_preset.currentData()
+
+    def _output_changed(self, *_):
+        self.cb_preset.setVisible(self.fmt() == "gif")
+        if self.output_for is not None:
+            self.lb_size.setText("Tahmini boyut hesaplanıyor…")
+            self.estimate_timer.start()
+
+    def _estimate(self):
+        """Secili araligin ortasindan bir saniyeyi secili ayarlarla kodlar ve
+        boyutunu sureyle carpar. Arka planda calisir; sonuc 'estimated' ile gelir."""
+        self.request += 1
+        number, fmt = self.request, self.fmt()
+        fps, width, quality = self.output_for(fmt, self.preset())
+        start, end = self.range()
+        length = min(1.0, end - start)
+        middle = start + (end - start - length) / 2
+        span = end - start
+
+        def work():
+            size = -1
+            try:
+                with tempfile.TemporaryDirectory(prefix="ekranyakala_") as folder:
+                    sample = os.path.join(folder, "ornek." + fmt)
+                    Encoder(fmt, fps, width, quality, False, sample).run(
+                        self.recorder.tmp, middle, middle + length, self.recorder.duration)
+                    size = int(os.path.getsize(sample) * span / length)
+            except Exception:   # noqa: tahmin yapilamadi; pencere calismaya devam eder
+                pass
+            self.estimated.emit(number, size)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _show_estimate(self, number, size):
+        if number != self.request:      # bu arada secim degisti
+            return
+        if size < 0:
+            self.lb_size.setText("")
+            return
+        text = "Tahmini boyut: yaklaşık " + size_text(size)
+        heavy = self.fmt() == "gif" and size > 40 * 1024 * 1024
+        if heavy:
+            text += " · büyük; daha küçük boyut ya da MP4 seç"
+        self.lb_size.setText(text)
+        self.lb_size.setStyleSheet("font-weight:600;color:%s;"
+                                   % ("#B45309" if heavy else "#111827"))
 
     @staticmethod
     def _slider(grid, row, text, ticks, value):
@@ -2920,6 +3139,9 @@ class TrimDialog(QDialog):
         self.lb_end.setText(fmt_time(end))
         self.lb_total.setText("Kaydedilecek süre: %s  (toplam %s)"
                               % (fmt_time(end - start), fmt_time(self.duration)))
+        if self.output_for is not None:
+            self.lb_size.setText("Tahmini boyut hesaplanıyor…")
+            self.estimate_timer.start()
         if self.playing():              # aralik degisti: yeni araligi bastan oynat
             self.timer.stop()
             self.restart.start()
@@ -2937,6 +3159,8 @@ class TrimDialog(QDialog):
             self.preview.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation))
 
     def done(self, code):
+        self.request += 1               # bekleyen tahmin sonucu yok sayilsin
+        self.estimate_timer.stop()
         self._stop_stream()             # ffmpeg acik kalmasin
         super().done(code)
 
@@ -3544,6 +3768,10 @@ class MainWindow(QWidget):
         frame, box = card("Ekran kaydı", "record")
         self.cb_video = combo(VIDEO_FORMATS, c["video_format"])
         setting_row(box, "Biçim", self.cb_video)
+        self.cb_preset = combo(GIF_PRESETS, c["gif_preset"])
+        setting_row(box, "GIF boyutu", self.cb_preset,
+                    "GIF dosyası genişlik ve kare hızıyla büyür. Kayıttan sonraki "
+                    "önizlemede de değiştirilebilir.")
         self.cb_size = combo(GIF_SIZES, c["gif_size"])
         setting_row(box, "Çözünürlük", self.cb_size, "Düşürdükçe dosya küçülür.")
         self.sp_fps = QSpinBox()
@@ -3633,7 +3861,7 @@ class MainWindow(QWidget):
         for key, sw in self.switches.items():
             sw.setChecked(bool(c[key]))
             sw.toggled.connect(self.store_settings)
-        for w in (self.cb_delay, self.cb_video, self.cb_size):
+        for w in (self.cb_delay, self.cb_video, self.cb_size, self.cb_preset):
             w.currentIndexChanged.connect(self.store_settings)
         for w in (self.sl_jpg, self.sl_gifq, self.sp_fps, self.sp_max):
             w.valueChanged.connect(self.store_settings)
@@ -3742,6 +3970,7 @@ class MainWindow(QWidget):
         c["delay"] = self.cb_delay.currentData()
         c["video_format"] = self.cb_video.currentData()
         c["gif_size"] = self.cb_size.currentData()
+        c["gif_preset"] = self.cb_preset.currentData()
         c["gif_fps"] = self.sp_fps.value()
         c["gif_quality"] = self.sl_gifq.value()
         c["gif_max_seconds"] = self.sp_max.value()
@@ -4058,6 +4287,7 @@ class MainWindow(QWidget):
                                  scale, int(self.cfg["gif_max_seconds"]),
                                  bool(self.cfg["gif_compress"]),
                                  bool(self.cfg["gif_clicks"]))
+        self.recorder.progress.connect(self._on_progress)
         self.recorder.recorded.connect(self._on_recorded)
         self.recorder.finished.connect(self._on_record_done)
         self.recorder.failed.connect(self._on_record_failed)
@@ -4127,7 +4357,8 @@ class MainWindow(QWidget):
             return
         cut = (None, None)
         if self.cfg["trim_after"] and duration >= 1.0:
-            dlg = TrimDialog(self.recorder, self if self.isVisible() else None)
+            dlg = TrimDialog(self.recorder, self if self.isVisible() else None,
+                             self.cfg["gif_preset"], self.output_for)
             dlg.setWindowIcon(self.windowIcon())
             if dlg.exec() != QDialog.Accepted:
                 self.recorder.discard()
@@ -4137,18 +4368,36 @@ class MainWindow(QWidget):
             start, end = dlg.range()
             if start > 0.05 or end < duration - 0.05:
                 cut = (start, end)
-            fmt = dlg.fmt()
+            fmt, preset = dlg.fmt(), dlg.preset()
             if fmt != self.recorder.fmt:      # onizlemede baska bicim secildi
                 self.recorder.fmt = fmt
                 self.recorder.out_path = self.out_path("Kayit", fmt)
-                if fmt == "gif":
-                    self.recorder.fps = min(self.recorder.fps, GIF_MAX_FPS)
+            if fmt == "gif" and preset != self.cfg["gif_preset"]:
+                self.cfg["gif_preset"] = preset     # sonraki kayitlar icin hatirla
+                save_config(self.cfg)
+                self.cb_preset.setCurrentIndex(self.cb_preset.findData(preset))
+        r = self.recorder
+        r.out_fps, r.max_width, r.quality = self.output_for(r.fmt, self.cfg["gif_preset"])
         self.tray.setToolTip(APP_NAME + " — dosya oluşturuluyor…")
         self.status("Dosya oluşturuluyor, biraz sürebilir…")
         self.show_result("Kayıt işleniyor…", image=self._record_thumb(),
                          detail="%s dosyası oluşturuluyor" % self.recorder.fmt.upper(),
                          busy=True)
         self.recorder.finish(*cut)
+
+    def output_for(self, fmt, preset):
+        """Dosyaya yazilacak (kare/sn, genislik siniri, kalite). GIF'te hazir boyut
+        uygulanir; MP4 ve WEBP kayit hiziyla ve ayarlardaki cozunurlukle yazilir."""
+        if fmt == "gif":
+            width, fps, quality = gif_settings(self.cfg, preset)
+            return min(fps, self.recorder.fps), width, quality
+        return self.recorder.fps, int(self.cfg["gif_size"]), int(self.cfg["gif_quality"])
+
+    def _on_progress(self, stage, percent):
+        text = "%s… %%%d" % (stage, percent)
+        self.lb_status.setText(text)
+        if self.result_card is not None:
+            self.result_card.set_detail(text)
 
     def _record_thumb(self):
         """Kaydin ilk karesinden kucuk onizleme."""
@@ -4170,8 +4419,7 @@ class MainWindow(QWidget):
         thumb, seconds = self._record_thumb(), self.recorder.duration
         self._end_recording()
         self.last_file = path
-        kb = os.path.getsize(path) / 1024
-        size = "%.1f MB" % (kb / 1024) if kb >= 1024 else "%d KB" % max(1, round(kb))
+        size = size_text(os.path.getsize(path))
         self.status("Kayıt hazır (%s%s): %s"
                     % (size, ", akıllı sıkıştırma" if compressed else "", path))
         self.show_result("Kayıt hazır", path, thumb,
